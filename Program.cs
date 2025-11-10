@@ -2,12 +2,10 @@
 using Google.Apis.Dns.v1;
 using Google.Apis.Dns.v1.Data;
 using Google.Apis.Services;
-using System;
-using System.Net;
-using System.Runtime.CompilerServices;
+using System.Data.SqlTypes;
 
 public class GoogleCloudDnsUpdater(ServiceAccountCredential serviceAccountCredential) {
-    public bool UpdateDnsRecord(string managedZone, string recordName, string recordType, string rrData) {
+    public bool UpdateDnsRecord(string managedZone, string recordName, string recordType, string rrData, int ttl) {
 
         // Create the DNS service client
         var service = new DnsService(new BaseClientService.Initializer {
@@ -25,8 +23,8 @@ public class GoogleCloudDnsUpdater(ServiceAccountCredential serviceAccountCreden
                 break;
             }
 
-        if (existingRecord != null && existingRecord.Rrdatas[0] == rrData) {
-            Console.WriteLine($"Change status: No update needed");
+        if (existingRecord != null && existingRecord.Rrdatas[0] == rrData && existingRecord.Ttl == ttl) {
+            WriteMessage($"Change status: No update needed");
             return false;
         }
 
@@ -39,7 +37,7 @@ public class GoogleCloudDnsUpdater(ServiceAccountCredential serviceAccountCreden
                 {
                     Name = recordName,
                     Type = recordType,
-                    Ttl = existingRecord != null ? existingRecord.Ttl : 300,
+                    Ttl = ttl,
                     Rrdatas = new[] { rrData }
                 }
             }
@@ -48,7 +46,7 @@ public class GoogleCloudDnsUpdater(ServiceAccountCredential serviceAccountCreden
         // Apply change
         var changeRequest = service.Changes.Create(change, serviceAccountCredential.ProjectId, managedZone);
         var result = changeRequest.Execute();
-        Console.WriteLine($"Change status: {result.Status}");
+        WriteMessage($"Change status: {result.Status}");
         return true;
     }
 
@@ -68,31 +66,70 @@ public class GoogleCloudDnsUpdater(ServiceAccountCredential serviceAccountCreden
         return await httpClient.GetStringAsync("https://api.ipify.org"); //https://api.ipify.org or https://ifconfig.me.
     }
 
-    static async Task gcddns(string jsonPath, string zone, string aRecordName) {
+    static async Task gcddns(string jsonPath, string zone, string aRecordName, string ipAddress, int ttl) {
         var serviceAccountCredential = GetServiceAccountCredentialAsync(jsonPath);
         if (serviceAccountCredential == null) {
-            Console.WriteLine("Unable to obtain ServiceAccountCredential.");
+            WriteMessage("Unable to obtain ServiceAccountCredential.");
             return;
         }
         var updater = new GoogleCloudDnsUpdater(serviceAccountCredential);
-        updater.UpdateDnsRecord(zone, aRecordName, "A", await GetPublicIpAddressAsync());
+        updater.UpdateDnsRecord(zone, aRecordName, "A", await GetPublicIpAddressAsync(), ttl);
     }
 
+    public static void WriteMessage(Exception ex) {
+        Console.WriteLine($"{DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")} : ({ex.HResult}) - {ex.Message} {ex.StackTrace}");
+    }
+
+    public static void WriteMessage(string message) {
+        Console.WriteLine($"{DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")} : {message}");
+    }
+
+    static DateTime RoundToNearestMinute(DateTime dt) {
+        if (dt.Second >= 30)
+            dt = dt.AddMinutes(1);
+        return new DateTime(dt.Year, dt.Month, dt.Day, dt.Hour, dt.Minute, 0, dt.Kind);
+    }
+
+    static int RoundUpToNearestMinute(int seconds) => (seconds + 59) / 60 * 60;
+
     static async Task Main(string[] args) {
-        if (args.Length < 3) {
-            Console.WriteLine("Usage: gcddns <path-to-service-account-json> <managed-zone> <a-record-name> [secondsRepeat]");
+        if (args.Length != 3 && args.Length != 4) {
+            WriteMessage("Usage: gcddns <path-to-service-account-json> <managed-zone> <a-record-name> [secondsRepeat]");
             return;
         }
         string jsonPath = args[0];// @"C:\SVN\Projects\Utils\gcdns\polished-signer-xxxxxx-xxxxxxxxxxxx.json";
         string zone = args[1];// "domain-com-pl";
         string aRecordName = args[2];// "ddns.domain.com.pl.";
-        await gcddns(jsonPath, zone, aRecordName);
 
-        if (args.Length >= 4 && int.TryParse(args[3], out int secondsRepeat))
+        if (args.Length == 3) {
+            string ipAddress = await GetPublicIpAddressAsync();
+            await gcddns(jsonPath, zone, aRecordName, ipAddress, 300);
+        }
+        else if (args.Length == 4) {
+            int ttl = RoundUpToNearestMinute(int.Parse(args[3]));
+            string ipAddress = "";
             while (true) {
-                await Task.Delay(TimeSpan.FromSeconds(secondsRepeat));
-                await gcddns(jsonPath, zone, aRecordName);
+                DateTime start = RoundToNearestMinute(DateTime.Now);
+                try {
+                    string newIpAddress = await GetPublicIpAddressAsync();
+                    if (newIpAddress != ipAddress) {
+                        await gcddns(jsonPath, zone, aRecordName, newIpAddress, ttl);
+                        ipAddress = newIpAddress;
+                    }
+                    else
+                        WriteMessage($"IP address is not changed");
+                }
+                catch (Exception ex) {
+                    WriteMessage(ex);
+                }
+                TimeSpan delaySeconds = TimeSpan.FromSeconds(ttl) - (DateTime.Now - start);
+                if(delaySeconds < TimeSpan.Zero)
+                    delaySeconds += TimeSpan.FromSeconds(60);
+                await Task.Delay(delaySeconds);
             }
+        }
+        else
+            WriteMessage("Usage: gcddns <path-to-service-account-json> <managed-zone> <a-record-name> [secondsRepeat]");
     }
 }
 
