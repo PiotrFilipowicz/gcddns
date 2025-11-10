@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "gcdns": {
+      "commandName": "Project",
+      "commandLineArgs": "\"C:\\Utils\\DynDNS\\polished-signer-402010-8c464fc94d42.json\" \"polityka-com-pl\" \"vuecom.polityka.com.pl.\"\r\n"
+    }
+  }
+}
